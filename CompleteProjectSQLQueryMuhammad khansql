@@ -1,0 +1,1059 @@
+--SELECT EACH STEP SEPERATELY AND THEN EXECUTE EACH KEEPING SELECTED ARSALAN ALI 70279
+
+--01_step1_create_database
+CREATE DATABASE omniretail_g03;
+GO
+
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70212' AS run_by, SYSDATETIME() AS run_time;
+
+
+DECLARE @m TABLE (member_name NVARCHAR(50), reg_id CHAR(5), digit_sum INT);
+INSERT @m (member_name, reg_id, digit_sum)
+SELECT v.member_name, v.reg_id, SUM(CAST(SUBSTRING(v.reg_id, d.n, 1) AS INT))
+FROM (VALUES (N'Abdulmalik Shafique', '70212'),
+             (N'Madaan Kumar',        '70618'),
+             (N'Arsalan Ali',         '70279'),
+             (N'Muhammad Khan',       '70281')) AS v(member_name, reg_id)
+CROSS JOIN (VALUES (1),(2),(3),(4),(5)) AS d(n)
+GROUP BY v.member_name, v.reg_id;
+
+SELECT member_name, reg_id, digit_sum,
+       digit_sum % 10 AS raw_key,
+       (digit_sum + ROW_NUMBER() OVER (PARTITION BY digit_sum % 10 ORDER BY reg_id) - 1) % 10 AS member_key
+FROM @m
+ORDER BY reg_id;
+
+DECLARE @total INT = (SELECT SUM(digit_sum) FROM @m);
+DECLARE @seed  INT = @total % 7;
+SELECT @total            AS total_digit_sum,
+       @seed             AS group_seed,
+       1000 + 250 * @seed AS H_high_value,
+       (@seed + 1) * 1000 AS S_first_order_id,
+       @seed + 1          AS K_user_id_step,
+       5 + @seed          AS R_restock_level,
+       @seed + 1          AS M_focus_month,
+       @seed + 2          AS V_delete_divisor;
+
+GO
+
+IF DB_ID('omniretail_g03') IS NULL
+    CREATE DATABASE omniretail_g03;
+GO
+
+USE omniretail_g03;
+GO
+
+SELECT DB_NAME() AS db_name, '70212' AS run_by, SYSDATETIME() AS run_time;
+GO
+
+
+
+
+
+
+
+
+
+
+--02_step4a_baseline_tables
+
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70279' AS run_by, SYSDATETIME() AS run_time;
+GO
+
+CREATE TABLE Products (
+    product_id   INT           NOT NULL CONSTRAINT PK_Products PRIMARY KEY,
+    product_name NVARCHAR(100) NOT NULL CONSTRAINT UQ_Products_Name UNIQUE,
+    category     NVARCHAR(50)  NOT NULL
+);
+
+CREATE TABLE Warehouses (
+    warehouse_id INT          NOT NULL CONSTRAINT PK_Warehouses PRIMARY KEY,
+    city         NVARCHAR(60) NOT NULL,
+    country      NVARCHAR(60) NOT NULL
+);
+
+CREATE TABLE Users (
+    user_id    INT           NOT NULL CONSTRAINT PK_Users PRIMARY KEY,
+    full_name  NVARCHAR(100) NOT NULL,
+    email      NVARCHAR(150) NOT NULL CONSTRAINT UQ_Users_Email UNIQUE,
+    phone      NVARCHAR(20)  NULL,
+    created_at DATETIME2(0)  NOT NULL CONSTRAINT DF_Users_CreatedAt DEFAULT SYSDATETIME(),
+    status     NVARCHAR(10)  NOT NULL CONSTRAINT DF_Users_Status DEFAULT 'active'
+                             CONSTRAINT CK_Users_Status CHECK (status IN ('active', 'inactive', 'blocked'))
+);
+
+CREATE TABLE Addresses (
+    address_id INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_Addresses PRIMARY KEY,
+    user_id    INT          NOT NULL CONSTRAINT FK_Addresses_Users REFERENCES Users(user_id),
+    city       NVARCHAR(60) NOT NULL,
+    country    NVARCHAR(60) NOT NULL,
+    is_active  BIT          NOT NULL CONSTRAINT DF_Addresses_IsActive DEFAULT 1,
+    label      NVARCHAR(20) NOT NULL CONSTRAINT DF_Addresses_Label DEFAULT 'Home'
+);
+
+CREATE TABLE Orders (
+    order_id   INT          NOT NULL CONSTRAINT PK_Orders PRIMARY KEY,
+    user_id    INT          NOT NULL CONSTRAINT FK_Orders_Users REFERENCES Users(user_id),
+    order_date DATETIME2(0) NOT NULL,
+    status     NVARCHAR(15) NOT NULL CONSTRAINT DF_Orders_Status DEFAULT 'pending'
+                            CONSTRAINT CK_Orders_Status CHECK (status IN ('pending', 'paid', 'shipped', 'delivered', 'cancelled')),
+    promo_code NVARCHAR(20) NULL,
+    channel    NVARCHAR(15) NOT NULL CONSTRAINT CK_Orders_Channel CHECK (channel IN ('web', 'app', 'marketplace'))
+);
+
+CREATE TABLE Order_Items (
+    order_id   INT           NOT NULL CONSTRAINT FK_OrderItems_Orders REFERENCES Orders(order_id) ON DELETE CASCADE,
+    product_id INT           NOT NULL CONSTRAINT FK_OrderItems_Products REFERENCES Products(product_id),
+    quantity   INT           NOT NULL CONSTRAINT CK_OrderItems_Quantity CHECK (quantity > 0),
+    unit_price DECIMAL(10,2) NOT NULL CONSTRAINT CK_OrderItems_UnitPrice CHECK (unit_price >= 0),
+    CONSTRAINT PK_Order_Items PRIMARY KEY (order_id, product_id)
+);
+
+CREATE TABLE Payments (
+    payment_id INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_Payments PRIMARY KEY,
+    order_id   INT           NOT NULL CONSTRAINT FK_Payments_Orders REFERENCES Orders(order_id),
+    amount     DECIMAL(12,2) NOT NULL,
+    paid_at    DATETIME2(0)  NOT NULL,
+    method     NVARCHAR(15)  NOT NULL CONSTRAINT CK_Payments_Method CHECK (method IN ('card', 'wallet', 'bank_transfer', 'cod')),
+    status     NVARCHAR(15)  NOT NULL CONSTRAINT DF_Payments_Status DEFAULT 'completed'
+                             CONSTRAINT CK_Payments_Status CHECK (status IN ('completed', 'pending', 'failed', 'refunded'))
+);
+
+CREATE TABLE Shipments (
+    shipment_id  INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_Shipments PRIMARY KEY,
+    order_id     INT          NOT NULL CONSTRAINT FK_Shipments_Orders REFERENCES Orders(order_id),
+    warehouse_id INT          NOT NULL CONSTRAINT FK_Shipments_Warehouses REFERENCES Warehouses(warehouse_id),
+    shipped_at   DATETIME2(0) NULL,
+    delivered_at DATETIME2(0) NULL,
+    status       NVARCHAR(15) NOT NULL CONSTRAINT DF_Shipments_Status DEFAULT 'preparing'
+                              CONSTRAINT CK_Shipments_Status CHECK (status IN ('preparing', 'in_transit', 'delivered', 'returned'))
+);
+
+CREATE TABLE Inventory (
+    product_id   INT          NOT NULL CONSTRAINT FK_Inventory_Products REFERENCES Products(product_id),
+    warehouse_id INT          NOT NULL CONSTRAINT FK_Inventory_Warehouses REFERENCES Warehouses(warehouse_id),
+    stock_qty    INT          NOT NULL,
+    last_updated DATETIME2(0) NOT NULL CONSTRAINT DF_Inventory_LastUpdated DEFAULT SYSDATETIME(),
+    CONSTRAINT PK_Inventory PRIMARY KEY (product_id, warehouse_id)
+);
+
+CREATE TABLE Returns (
+    return_id  INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_Returns PRIMARY KEY,
+    order_id   INT           NOT NULL,
+    product_id INT           NOT NULL,
+    quantity   INT           NOT NULL CONSTRAINT CK_Returns_Quantity CHECK (quantity > 0),
+    reason     NVARCHAR(100) NOT NULL,
+    created_at DATETIME2(0)  NOT NULL CONSTRAINT DF_Returns_CreatedAt DEFAULT SYSDATETIME(),
+    CONSTRAINT FK_Returns_OrderItems FOREIGN KEY (order_id, product_id) REFERENCES Order_Items(order_id, product_id)
+);
+GO
+
+
+
+
+
+
+
+
+
+
+--03_step4b_currencies_isa_anomaly_rules
+
+
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70281' AS run_by, SYSDATETIME() AS run_time;
+GO
+
+CREATE TABLE Currencies (
+    currency_code CHAR(3)       NOT NULL CONSTRAINT PK_Currencies PRIMARY KEY,
+    currency_name NVARCHAR(50)  NOT NULL CONSTRAINT UQ_Currencies_Name UNIQUE,
+    rate_to_usd   DECIMAL(12,6) NOT NULL CONSTRAINT CK_Currencies_Rate CHECK (rate_to_usd > 0)
+);
+
+ALTER TABLE Payments ADD currency_code CHAR(3) NOT NULL
+    CONSTRAINT DF_Payments_CurrencyCode DEFAULT 'USD'
+    CONSTRAINT FK_Payments_Currencies REFERENCES Currencies(currency_code);
+
+ALTER TABLE Payments ADD CONSTRAINT CK_Payments_Amount CHECK (amount > 0);
+GO
+
+ALTER TABLE Users ADD customer_type CHAR(1) NOT NULL
+    CONSTRAINT DF_Users_CustomerType DEFAULT 'I'
+    CONSTRAINT CK_Users_CustomerType CHECK (customer_type IN ('I', 'B'));
+
+CREATE TABLE Individual_Customers (
+    user_id       INT  NOT NULL CONSTRAINT PK_IndividualCustomers PRIMARY KEY
+                       CONSTRAINT FK_IndividualCustomers_Users REFERENCES Users(user_id) ON DELETE CASCADE,
+    date_of_birth DATE NULL
+);
+
+CREATE TABLE Business_Customers (
+    user_id      INT           NOT NULL CONSTRAINT PK_BusinessCustomers PRIMARY KEY
+                               CONSTRAINT FK_BusinessCustomers_Users REFERENCES Users(user_id) ON DELETE CASCADE,
+    company_name NVARCHAR(100) NOT NULL,
+    tax_no       NVARCHAR(20)  NOT NULL CONSTRAINT UQ_BusinessCustomers_TaxNo UNIQUE
+);
+GO
+
+ALTER TABLE Payments NOCHECK CONSTRAINT FK_Payments_Orders;
+
+ALTER TABLE Inventory ADD update_source NVARCHAR(15) NOT NULL
+    CONSTRAINT DF_Inventory_UpdateSource DEFAULT 'order_process'
+    CONSTRAINT CK_Inventory_UpdateSource CHECK (update_source IN ('order_process', 'restock', 'batch_job'));
+
+GO
+
+
+
+
+
+
+
+
+--04_step5a_master_data
+
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70279' AS run_by, SYSDATETIME() AS run_time;
+GO
+
+INSERT INTO Products (product_id, product_name, category) VALUES
+    (101, N'Wireless Earbuds', N'Electronics'),
+    (102, N'Smartphone X12', N'Electronics'),
+    (103, N'Laptop Pro 14', N'Electronics'),
+    (104, N'Cotton Kurta', N'Clothing'),
+    (105, N'Running Shoes', N'Footwear'),
+    (106, N'Basmati Rice 5kg', N'Grocery'),
+    (107, N'Green Tea Pack', N'Grocery'),
+    (108, N'Office Chair', N'Furniture'),
+    (109, N'LED Monitor 27in', N'Electronics'),
+    (110, N'Cricket Bat', N'Sports'),
+    (111, N'Steel Cookware Set', N'Home'),
+    (112, N'Smart Watch', N'Electronics');
+
+INSERT INTO Warehouses (warehouse_id, city, country) VALUES
+    (1, N'Lahore', N'Pakistan'),
+    (2, N'Karachi', N'Pakistan'),
+    (3, N'Mumbai', N'India'),
+    (4, N'Dhaka', N'Bangladesh');
+
+INSERT INTO Currencies (currency_code, currency_name, rate_to_usd) VALUES
+    ('USD', N'US Dollar', 1.000000),
+    ('PKR', N'Pakistani Rupee', 0.003570),
+    ('INR', N'Indian Rupee', 0.011500),
+    ('BDT', N'Bangladeshi Taka', 0.008200),
+    ('LKR', N'Sri Lankan Rupee', 0.003300),
+    ('NPR', N'Nepalese Rupee', 0.007200);
+
+INSERT INTO Users (user_id, full_name, email, phone, created_at, status, customer_type) VALUES
+    (212, N'Abdulmalik Shafique', N'abdulmalik.70212@omniretail.test', NULL, N'2025-09-01', N'active', N'I'),
+    (279, N'Arsalan Ali', N'arsalan.70279@omniretail.test', NULL, N'2025-09-01', N'active', N'I'),
+    (281, N'Muhammad Khan', N'muhammad.70281@omniretail.test', NULL, N'2025-09-01', N'active', N'I'),
+    (618, N'Madaan Kumar', N'madaan.70618@omniretail.test', NULL, N'2025-09-01', N'active', N'I'),
+    (619, N'Ayesha Siddiqui', N'ayesha.siddiqui@omniretail.test', N'+92-300-1000619', N'2025-09-14', N'active', N'I'),
+    (620, N'Bilal Ahmed', N'bilal.ahmed@omniretail.test', N'+92-300-1000620', N'2025-09-20', N'active', N'I'),
+    (621, N'Fatima Noor', N'fatima.noor@omniretail.test', N'+92-300-1000621', N'2025-10-02', N'active', N'I'),
+    (622, N'Hamza Raza', N'hamza.raza@omniretail.test', N'+92-300-1000622', N'2025-10-09', N'active', N'B'),
+    (623, N'Zainab Malik', N'zainab.malik@omniretail.test', N'+92-300-1000623', N'2025-10-15', N'active', N'I'),
+    (624, N'Usman Tariq', N'usman.tariq@omniretail.test', N'+92-300-1000624', N'2025-10-28', N'active', N'I'),
+    (625, N'Priya Sharma', N'priya.sharma@omniretail.test', N'+91-98-1000625', N'2025-11-04', N'active', N'I'),
+    (626, N'Rahul Verma', N'rahul.verma@omniretail.test', N'+91-98-1000626', N'2025-11-11', N'active', N'B'),
+    (627, N'Nusrat Jahan', N'nusrat.jahan@omniretail.test', N'+880-17-1000627', N'2025-11-19', N'active', N'I'),
+    (628, N'Tanvir Hossain', N'tanvir.hossain@omniretail.test', N'+880-17-1000628', N'2025-11-26', N'active', N'B'),
+    (629, N'Nimal Perera', N'nimal.perera@omniretail.test', N'+94-77-1000629', N'2025-12-03', N'active', N'I'),
+    (630, N'Kavya Iyer', N'kavya.iyer@omniretail.test', N'+91-98-1000630', N'2025-12-10', N'inactive', N'I'),
+    (631, N'Sanjay Shrestha', N'sanjay.shrestha@omniretail.test', N'+977-98-1000631', N'2025-12-17', N'active', N'B'),
+    (632, N'Sadia Akhtar', N'sadia.akhtar@omniretail.test', N'+92-300-1000632', N'2025-12-22', N'active', N'I'),
+    (633, N'Imran Qureshi', N'imran.qureshi@omniretail.test', N'+92-300-1000633', N'2025-12-29', N'active', N'B'),
+    (634, N'Hina Javed', N'hina.javed@omniretail.test', N'+92-300-1000634', N'2026-01-06', N'inactive', N'I'),
+    (635, N'Arjun Mehta', N'arjun.mehta@omniretail.test', N'+91-98-1000635', N'2026-01-13', N'blocked', N'I'),
+    (636, N'Ritu Das', N'ritu.das@omniretail.test', N'+880-17-1000636', N'2026-02-01', N'active', N'B');
+
+INSERT INTO Individual_Customers (user_id, date_of_birth) VALUES
+    (212, NULL),
+    (279, NULL),
+    (281, NULL),
+    (618, NULL),
+    (619, N'1996-04-12'),
+    (620, N'1992-11-03'),
+    (621, N'1999-02-21'),
+    (623, N'1994-07-30'),
+    (624, N'1990-01-17'),
+    (625, N'1997-09-08'),
+    (627, N'1995-05-25'),
+    (629, N'1991-12-14'),
+    (630, N'1998-03-02'),
+    (632, N'1993-08-19'),
+    (634, N'2000-10-05'),
+    (635, N'1989-06-27');
+
+INSERT INTO Business_Customers (user_id, company_name, tax_no) VALUES
+    (622, N'Raza Traders', N'NTN-4410622'),
+    (626, N'Verma Electronics', N'GST-07AAV0626'),
+    (628, N'Hossain Imports', N'BIN-0006280'),
+    (631, N'Himalayan Crafts', N'PAN-6310001'),
+    (633, N'Qureshi Textiles', N'NTN-4410633'),
+    (636, N'Das Agro', N'BIN-0006360');
+
+INSERT INTO Addresses (user_id, city, country, is_active, label) VALUES
+    (212, N'Lahore', N'Pakistan', 1, N'Home'),
+    (279, N'Karachi', N'Pakistan', 1, N'Home'),
+    (281, N'Islamabad', N'Pakistan', 1, N'Home'),
+    (618, N'Faisalabad', N'Pakistan', 1, N'Home'),
+    (619, N'Lahore', N'Pakistan', 1, N'Home'),
+    (620, N'Karachi', N'Pakistan', 1, N'Home'),
+    (621, N'Islamabad', N'Pakistan', 1, N'Home'),
+    (622, N'Faisalabad', N'Pakistan', 1, N'Home'),
+    (623, N'Rawalpindi', N'Pakistan', 1, N'Home'),
+    (624, N'Multan', N'Pakistan', 1, N'Home'),
+    (625, N'Mumbai', N'India', 1, N'Home'),
+    (626, N'Delhi', N'India', 1, N'Home'),
+    (627, N'Dhaka', N'Bangladesh', 1, N'Home'),
+    (628, N'Chittagong', N'Bangladesh', 1, N'Home'),
+    (629, N'Colombo', N'Sri Lanka', 1, N'Home'),
+    (630, N'Chennai', N'India', 1, N'Home'),
+    (631, N'Kathmandu', N'Nepal', 1, N'Home'),
+    (632, N'Peshawar', N'Pakistan', 1, N'Home'),
+    (633, N'Sialkot', N'Pakistan', 1, N'Home'),
+    (634, N'Quetta', N'Pakistan', 1, N'Home'),
+    (635, N'Pune', N'India', 1, N'Home'),
+    (636, N'Khulna', N'Bangladesh', 1, N'Home');
+
+INSERT INTO Addresses (user_id, city, country, is_active, label) VALUES
+    (620, N'Hyderabad', N'Pakistan', 1, N'Office'),
+    (625, N'Thane', N'India', 1, N'Office');
+
+INSERT INTO Addresses (user_id, city, country, is_active, label) VALUES
+    (618, N'Lahore', N'Pakistan', 0, N'Old Home'),
+    (624, N'Bahawalpur', N'Pakistan', 0, N'Old Home'),
+    (632, N'Mardan', N'Pakistan', 0, N'Old Home'),
+    (621, N'Abbottabad', N'Pakistan', 0, N'Old Home'),
+    (627, N'Sylhet', N'Bangladesh', 0, N'Old Home');
+
+INSERT INTO Inventory (product_id, warehouse_id, stock_qty, last_updated, update_source) VALUES
+    (101, 1, 40, N'2026-10-31 18:00', N'order_process'),
+    (102, 1, 12, N'2026-10-31 18:00', N'order_process'),
+    (103, 1, 3, N'2026-10-31 18:00', N'order_process'),
+    (104, 1, 60, N'2026-10-31 18:00', N'order_process'),
+    (105, 1, 25, N'2026-10-31 18:00', N'order_process'),
+    (107, 1, 150, N'2026-10-31 18:00', N'order_process'),
+    (108, 1, 8, N'2026-10-31 18:00', N'order_process'),
+    (109, 1, 0, N'2026-10-31 18:00', N'order_process'),
+    (110, 1, 18, N'2026-10-31 18:00', N'order_process'),
+    (111, 1, 10, N'2026-10-31 18:00', N'order_process'),
+    (112, 1, 4, N'2026-10-31 18:00', N'order_process'),
+    (101, 2, 22, N'2026-10-31 18:00', N'order_process'),
+    (102, 2, 1, N'2026-10-31 18:00', N'order_process'),
+    (103, 2, 6, N'2026-10-31 18:00', N'order_process'),
+    (104, 2, 35, N'2026-10-31 18:00', N'order_process'),
+    (105, 2, 14, N'2026-10-31 18:00', N'order_process'),
+    (106, 2, 90, N'2026-10-31 18:00', N'order_process'),
+    (107, 3, 70, N'2026-10-31 18:00', N'order_process'),
+    (108, 3, 5, N'2026-10-31 18:00', N'order_process'),
+    (109, 3, 9, N'2026-10-31 18:00', N'order_process'),
+    (111, 4, 7, N'2026-10-31 18:00', N'order_process'),
+    (112, 4, 11, N'2026-10-31 18:00', N'order_process');
+
+INSERT INTO Inventory (product_id, warehouse_id, stock_qty, last_updated, update_source) VALUES
+    (106, 1, 480, N'2026-11-02 03:00', N'batch_job'),
+    (110, 4, 95, N'2026-11-02 03:00', N'batch_job');
+GO
+
+SELECT * FROM Users ORDER BY user_id;
+SELECT * FROM Addresses ORDER BY address_id;
+SELECT * FROM Inventory ORDER BY warehouse_id, product_id;
+GO
+
+
+
+
+
+
+
+
+--05_step5b_orders_payments_anomalies
+
+
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70281' AS run_by, SYSDATETIME() AS run_time;
+GO
+
+INSERT INTO Orders (order_id, user_id, order_date, status, promo_code, channel) VALUES
+    (1000, 212, N'2026-01-03 10:15', N'delivered', N'WINTER10', N'web'),
+    (1001, 618, N'2026-01-05 14:20', N'delivered', NULL, N'app'),
+    (1002, 279, N'2026-01-09 09:05', N'delivered', NULL, N'web'),
+    (1003, 281, N'2026-01-12 18:40', N'delivered', NULL, N'marketplace'),
+    (1004, 212, N'2026-01-18 11:00', N'cancelled', NULL, N'web'),
+    (1005, 618, N'2026-01-22 16:30', N'delivered', N'WINTER10', N'app'),
+    (1006, 621, N'2026-01-28 13:10', N'delivered', NULL, N'web'),
+    (1007, 619, N'2026-02-02 12:00', N'delivered', NULL, N'web'),
+    (1008, 622, N'2026-02-07 10:45', N'delivered', NULL, N'marketplace'),
+    (1009, 620, N'2026-02-11 15:25', N'shipped', NULL, N'app'),
+    (1010, 623, N'2026-02-15 19:00', N'delivered', NULL, N'web'),
+    (1011, 624, N'2026-02-20 08:30', N'delivered', NULL, N'app'),
+    (1012, 626, N'2026-02-25 17:15', N'delivered', NULL, N'marketplace'),
+    (1013, 628, N'2026-03-02 11:50', N'cancelled', NULL, N'web'),
+    (1014, 629, N'2026-03-06 14:05', N'delivered', NULL, N'web'),
+    (1015, 630, N'2026-03-10 10:20', N'delivered', NULL, N'app'),
+    (1016, 631, N'2026-03-15 13:35', N'delivered', NULL, N'marketplace'),
+    (1017, 632, N'2026-03-19 16:45', N'paid', NULL, N'web'),
+    (1018, 633, N'2026-03-24 09:55', N'delivered', N'EID15', N'web'),
+    (1019, 279, N'2026-03-28 12:30', N'delivered', N'EID15', N'app'),
+    (1020, 619, N'2026-04-02 15:00', N'delivered', NULL, N'web'),
+    (1021, 620, N'2026-04-07 10:10', N'shipped', NULL, N'app'),
+    (1022, 281, N'2026-04-12 18:20', N'delivered', NULL, N'web'),
+    (1023, 625, N'2026-04-16 11:40', N'delivered', NULL, N'marketplace'),
+    (1024, 212, N'2026-04-21 14:55', N'pending', NULL, N'web'),
+    (1025, 621, N'2026-04-26 09:30', N'delivered', NULL, N'app'),
+    (1026, 622, N'2026-05-01 13:15', N'delivered', NULL, N'web'),
+    (1027, 618, N'2026-05-06 16:05', N'delivered', NULL, N'web'),
+    (1028, 623, N'2026-05-11 10:50', N'cancelled', NULL, N'app'),
+    (1029, 624, N'2026-05-16 12:25', N'delivered', NULL, N'marketplace'),
+    (1030, 626, N'2026-05-21 15:40', N'paid', NULL, N'web'),
+    (1031, 627, N'2026-05-27 09:15', N'delivered', NULL, N'web'),
+    (1032, 628, N'2026-06-02 14:00', N'delivered', NULL, N'app'),
+    (1033, 629, N'2026-06-08 17:30', N'shipped', NULL, N'web'),
+    (1034, 630, N'2026-06-14 11:05', N'delivered', NULL, N'marketplace'),
+    (1035, 631, N'2026-06-20 13:45', N'delivered', NULL, N'web'),
+    (1036, 632, N'2026-06-26 10:35', N'delivered', NULL, N'app'),
+    (1037, 633, N'2026-07-03 16:20', N'delivered', NULL, N'web'),
+    (1038, 625, N'2026-07-10 12:10', N'delivered', NULL, N'web'),
+    (1039, 627, N'2026-07-18 15:50', N'pending', NULL, N'app'),
+    (1040, 620, N'2026-08-04 09:40', N'delivered', NULL, N'web'),
+    (1041, 279, N'2026-08-19 14:15', N'delivered', NULL, N'marketplace'),
+    (1042, 625, N'2026-09-07 11:25', N'delivered', NULL, N'web'),
+    (1043, 281, N'2026-09-28 17:05', N'paid', NULL, N'app'),
+    (1044, 618, N'2026-10-15 10:00', N'delivered', NULL, N'web');
+
+INSERT INTO Order_Items (order_id, product_id, quantity, unit_price) VALUES
+    (1000, 101, 2, 45.00),
+    (1000, 104, 3, 25.00),
+    (1001, 103, 1, 1150.00),
+    (1002, 106, 4, 12.00),
+    (1002, 107, 5, 6.00),
+    (1003, 102, 1, 420.00),
+    (1003, 101, 1, 45.00),
+    (1004, 105, 2, 60.00),
+    (1005, 110, 1, 75.00),
+    (1005, 105, 1, 60.00),
+    (1006, 108, 1, 180.00),
+    (1006, 109, 1, 260.00),
+    (1007, 112, 1, 150.00),
+    (1007, 101, 1, 45.00),
+    (1008, 103, 1, 1150.00),
+    (1008, 109, 2, 260.00),
+    (1009, 104, 2, 25.00),
+    (1009, 107, 3, 6.00),
+    (1010, 111, 1, 95.00),
+    (1010, 106, 2, 12.00),
+    (1011, 102, 1, 420.00),
+    (1012, 108, 2, 180.00),
+    (1012, 111, 1, 95.00),
+    (1013, 112, 2, 150.00),
+    (1014, 101, 1, 45.00),
+    (1014, 107, 4, 6.00),
+    (1015, 105, 1, 60.00),
+    (1015, 110, 2, 75.00),
+    (1016, 103, 1, 1150.00),
+    (1016, 112, 1, 150.00),
+    (1017, 106, 3, 12.00),
+    (1018, 104, 4, 25.00),
+    (1018, 105, 1, 60.00),
+    (1019, 109, 1, 260.00),
+    (1019, 101, 1, 45.00),
+    (1020, 111, 2, 95.00),
+    (1021, 102, 1, 420.00),
+    (1021, 112, 1, 150.00),
+    (1022, 108, 1, 180.00),
+    (1023, 110, 1, 75.00),
+    (1023, 107, 2, 6.00),
+    (1024, 101, 3, 45.00),
+    (1025, 106, 5, 12.00),
+    (1025, 104, 1, 25.00),
+    (1026, 109, 2, 260.00),
+    (1027, 105, 2, 60.00),
+    (1027, 110, 1, 75.00),
+    (1028, 102, 1, 420.00),
+    (1029, 112, 1, 150.00),
+    (1029, 111, 1, 95.00),
+    (1030, 103, 1, 1150.00),
+    (1031, 101, 2, 45.00),
+    (1032, 107, 6, 6.00),
+    (1032, 106, 1, 12.00),
+    (1033, 108, 1, 180.00),
+    (1033, 104, 2, 25.00),
+    (1034, 109, 1, 260.00),
+    (1035, 105, 3, 60.00),
+    (1036, 110, 2, 75.00),
+    (1036, 101, 1, 45.00),
+    (1037, 111, 1, 95.00),
+    (1038, 102, 1, 420.00),
+    (1038, 104, 2, 25.00),
+    (1039, 112, 1, 150.00),
+    (1040, 106, 2, 12.00),
+    (1040, 107, 2, 6.00),
+    (1041, 101, 1, 45.00),
+    (1041, 105, 1, 60.00),
+    (1042, 109, 1, 260.00),
+    (1042, 112, 1, 150.00),
+    (1043, 108, 2, 180.00),
+    (1044, 104, 1, 25.00),
+    (1044, 110, 1, 75.00);
+
+INSERT INTO Payments (order_id, amount, paid_at, method, status, currency_code) VALUES
+    (1000, 165.00, N'2026-01-03 10:35', N'card', N'completed', N'PKR'),
+    (1001, 1150.00, N'2026-01-05 14:40', N'card', N'completed', N'USD'),
+    (1002, 40.00, N'2026-01-09 09:25', N'wallet', N'completed', N'PKR'),
+    (1002, 38.00, N'2026-01-10 09:25', N'card', N'completed', N'PKR'),
+    (1003, 465.00, N'2026-01-12 19:00', N'bank_transfer', N'completed', N'PKR'),
+    (1005, 100.00, N'2026-01-22 16:50', N'card', N'completed', N'PKR'),
+    (1005, 35.00, N'2026-01-23 16:50', N'wallet', N'completed', N'PKR'),
+    (1006, 440.00, N'2026-01-28 13:30', N'wallet', N'completed', N'PKR'),
+    (1007, 195.00, N'2026-02-02 12:20', N'bank_transfer', N'completed', N'PKR'),
+    (1008, 1670.00, N'2026-02-07 11:05', N'card', N'completed', N'PKR'),
+    (1009, 68.00, N'2026-02-11 15:45', N'card', N'completed', N'PKR'),
+    (1010, 119.00, N'2026-02-15 19:20', N'card', N'completed', N'PKR'),
+    (1011, 200.00, N'2026-02-20 08:50', N'card', N'completed', N'PKR'),
+    (1011, 120.00, N'2026-02-21 08:50', N'wallet', N'completed', N'PKR'),
+    (1011, 100.00, N'2026-02-22 08:50', N'bank_transfer', N'completed', N'PKR'),
+    (1012, 455.00, N'2026-02-25 17:35', N'bank_transfer', N'completed', N'INR'),
+    (1015, 210.00, N'2026-03-10 10:40', N'card', N'completed', N'INR'),
+    (1016, 1300.00, N'2026-03-15 13:55', N'wallet', N'completed', N'NPR'),
+    (1017, 36.00, N'2026-03-19 17:05', N'bank_transfer', N'completed', N'PKR'),
+    (1018, 160.00, N'2026-03-24 10:15', N'card', N'completed', N'PKR'),
+    (1019, 305.00, N'2026-04-01 12:30', N'cod', N'completed', N'PKR'),
+    (1020, 190.00, N'2026-04-02 15:20', N'card', N'completed', N'PKR'),
+    (1021, 570.00, N'2026-04-07 10:30', N'wallet', N'completed', N'PKR'),
+    (1022, 180.00, N'2026-04-12 18:40', N'bank_transfer', N'completed', N'PKR'),
+    (1023, 87.00, N'2026-04-16 12:00', N'card', N'completed', N'INR'),
+    (1025, 85.00, N'2026-04-26 09:50', N'card', N'completed', N'PKR'),
+    (1026, 300.00, N'2026-05-01 13:35', N'card', N'completed', N'PKR'),
+    (1026, 220.00, N'2026-05-02 13:35', N'bank_transfer', N'completed', N'PKR'),
+    (1027, 195.00, N'2026-05-06 16:25', N'bank_transfer', N'completed', N'PKR'),
+    (1029, 245.00, N'2026-05-20 12:25', N'cod', N'completed', N'PKR'),
+    (1030, 1150.00, N'2026-05-21 16:00', N'card', N'completed', N'INR'),
+    (1032, 48.00, N'2026-06-02 14:20', N'bank_transfer', N'completed', N'BDT'),
+    (1033, 230.00, N'2026-06-08 17:50', N'card', N'completed', N'LKR'),
+    (1034, 260.00, N'2026-06-18 11:05', N'cod', N'completed', N'INR'),
+    (1035, 180.00, N'2026-06-20 14:05', N'card', N'completed', N'NPR'),
+    (1036, 195.00, N'2026-06-26 10:55', N'wallet', N'completed', N'PKR'),
+    (1037, 95.00, N'2026-07-03 16:40', N'bank_transfer', N'completed', N'PKR'),
+    (1038, 470.00, N'2026-07-10 12:30', N'card', N'completed', N'INR'),
+    (1040, 36.00, N'2026-08-04 10:00', N'card', N'completed', N'PKR'),
+    (1041, 105.00, N'2026-08-19 14:35', N'wallet', N'completed', N'PKR'),
+    (1042, 410.00, N'2026-09-07 11:45', N'bank_transfer', N'completed', N'INR'),
+    (1043, 360.00, N'2026-09-28 17:25', N'card', N'completed', N'PKR'),
+    (1044, 100.00, N'2026-10-19 10:00', N'cod', N'completed', N'PKR');
+
+INSERT INTO Payments (order_id, amount, paid_at, method, status, currency_code) VALUES
+    (1014, 69.00, N'2026-03-04 09:00', N'card', N'completed', N'LKR'),
+    (1031, 90.00, N'2026-05-25 18:30', N'wallet', N'completed', N'BDT');
+
+INSERT INTO Payments (order_id, amount, paid_at, method, status, currency_code) VALUES
+    (9001, 75.00, N'2026-02-14 10:00', N'card', N'completed', N'PKR'),
+    (9002, 1250.00, N'2026-03-21 16:40', N'bank_transfer', N'completed', N'INR'),
+    (9003, 310.00, N'2026-04-30 12:15', N'wallet', N'completed', N'BDT'),
+    (9004, 2400.00, N'2026-06-11 09:05', N'card', N'completed', N'USD'),
+    (9005, 58.50, N'2026-08-23 20:10', N'wallet', N'completed', N'LKR'),
+    (9006, 640.00, N'2026-10-02 11:45', N'card', N'completed', N'NPR');
+
+INSERT INTO Shipments (order_id, warehouse_id, shipped_at, delivered_at, status) VALUES
+    (1000, 1, N'2026-01-04 10:15', N'2026-01-07 10:15', N'delivered'),
+    (1001, 1, N'2026-01-06 14:20', N'2026-01-09 14:20', N'delivered'),
+    (1002, 2, N'2026-01-10 09:05', N'2026-01-13 09:05', N'delivered'),
+    (1003, 1, N'2026-01-13 18:40', N'2026-01-16 18:40', N'delivered'),
+    (1005, 1, N'2026-01-23 16:30', N'2026-01-26 16:30', N'delivered'),
+    (1006, 1, N'2026-01-29 13:10', N'2026-02-01 13:10', N'delivered'),
+    (1007, 1, N'2026-02-03 12:00', N'2026-02-06 12:00', N'delivered'),
+    (1008, 1, N'2026-02-08 10:45', N'2026-02-11 10:45', N'delivered'),
+    (1009, 2, N'2026-02-12 15:25', NULL, N'in_transit'),
+    (1010, 1, N'2026-02-16 19:00', N'2026-02-19 19:00', N'delivered'),
+    (1011, 1, N'2026-02-21 08:30', N'2026-02-24 08:30', N'delivered'),
+    (1012, 3, N'2026-02-26 17:15', N'2026-03-01 17:15', N'delivered'),
+    (1014, 3, N'2026-03-07 14:05', N'2026-03-10 14:05', N'delivered'),
+    (1015, 3, N'2026-03-11 10:20', N'2026-03-14 10:20', N'delivered'),
+    (1016, 4, N'2026-03-16 13:35', N'2026-03-19 13:35', N'delivered'),
+    (1018, 1, N'2026-03-25 09:55', N'2026-03-28 09:55', N'delivered'),
+    (1019, 2, N'2026-03-29 12:30', N'2026-04-01 12:30', N'delivered'),
+    (1020, 1, N'2026-04-03 15:00', N'2026-04-06 15:00', N'delivered'),
+    (1021, 2, N'2026-04-08 10:10', NULL, N'in_transit'),
+    (1022, 1, N'2026-04-13 18:20', N'2026-04-16 18:20', N'delivered'),
+    (1023, 3, N'2026-04-17 11:40', N'2026-04-20 11:40', N'delivered'),
+    (1025, 1, N'2026-04-27 09:30', N'2026-04-30 09:30', N'delivered'),
+    (1026, 1, N'2026-05-02 13:15', N'2026-05-05 13:15', N'delivered'),
+    (1027, 1, N'2026-05-07 16:05', N'2026-05-10 16:05', N'delivered'),
+    (1029, 1, N'2026-05-17 12:25', N'2026-05-20 12:25', N'delivered'),
+    (1031, 4, N'2026-05-28 09:15', N'2026-05-31 09:15', N'delivered'),
+    (1032, 4, N'2026-06-03 14:00', N'2026-06-06 14:00', N'delivered'),
+    (1033, 3, N'2026-06-09 17:30', NULL, N'in_transit'),
+    (1034, 3, N'2026-06-15 11:05', N'2026-06-18 11:05', N'delivered'),
+    (1035, 4, N'2026-06-21 13:45', N'2026-06-24 13:45', N'delivered'),
+    (1036, 1, N'2026-06-27 10:35', N'2026-06-30 10:35', N'delivered'),
+    (1037, 1, N'2026-07-04 16:20', N'2026-07-07 16:20', N'delivered'),
+    (1038, 3, N'2026-07-11 12:10', N'2026-07-14 12:10', N'delivered'),
+    (1040, 2, N'2026-08-05 09:40', N'2026-08-08 09:40', N'delivered'),
+    (1041, 2, N'2026-08-20 14:15', N'2026-08-23 14:15', N'delivered'),
+    (1042, 3, N'2026-09-08 11:25', N'2026-09-11 11:25', N'delivered'),
+    (1044, 1, N'2026-10-16 10:00', N'2026-10-19 10:00', N'delivered');
+
+INSERT INTO Shipments (order_id, warehouse_id, shipped_at, delivered_at, status) VALUES
+    (1004, 1, N'2026-01-19 11:00', N'2026-01-22 11:00', N'delivered'),
+    (1013, 4, N'2026-03-03 11:50', NULL, N'in_transit');
+
+INSERT INTO Returns (order_id, product_id, quantity, reason, created_at) VALUES
+    (1000, 104, 1, N'Size too small', N'2026-01-12 10:15'),
+    (1003, 101, 1, N'Defective item', N'2026-01-21 18:40'),
+    (1005, 105, 1, N'Wrong size', N'2026-01-31 16:30'),
+    (1012, 108, 1, N'Damaged in transit', N'2026-03-06 17:15'),
+    (1018, 104, 2, N'Colour not as shown', N'2026-04-02 09:55'),
+    (1025, 106, 1, N'Packaging torn', N'2026-05-05 09:30'),
+    (1029, 111, 1, N'Changed my mind', N'2026-05-25 12:25'),
+    (1036, 110, 1, N'Defective item', N'2026-07-05 10:35'),
+    (1041, 101, 1, N'Not as described', N'2026-08-28 14:15');
+
+INSERT INTO Returns (order_id, product_id, quantity, reason, created_at) VALUES
+    (1002, 107, 8, N'Bulk return keyed by warehouse', N'2026-01-18 09:05'),
+    (1040, 106, 3, N'Return entered twice', N'2026-08-13 09:40');
+GO
+
+SELECT t.table_name, t.row_count, t.minimum, CASE WHEN t.row_count >= t.minimum THEN 'OK' ELSE 'SHORT' END AS check_result
+FROM (
+    SELECT 'Users' AS table_name, (SELECT COUNT(*) FROM Users) AS row_count, 20 AS minimum
+    UNION ALL SELECT 'Addresses',   (SELECT COUNT(*) FROM Addresses),   25
+    UNION ALL SELECT 'Orders',      (SELECT COUNT(*) FROM Orders),      40
+    UNION ALL SELECT 'Order_Items', (SELECT COUNT(*) FROM Order_Items), 60
+    UNION ALL SELECT 'Payments',    (SELECT COUNT(*) FROM Payments),    35
+    UNION ALL SELECT 'Shipments',   (SELECT COUNT(*) FROM Shipments),   30
+    UNION ALL SELECT 'Inventory',   (SELECT COUNT(*) FROM Inventory),   20
+    UNION ALL SELECT 'Returns',     (SELECT COUNT(*) FROM Returns),     10
+    UNION ALL SELECT 'Currencies',  (SELECT COUNT(*) FROM Currencies),   5
+) AS t;
+
+SELECT
+    (SELECT COUNT(*) FROM Users u WHERE NOT EXISTS (SELECT 1 FROM Orders o WHERE o.user_id = u.user_id)) AS users_without_orders,
+    (SELECT COUNT(*) FROM (SELECT order_id FROM Payments GROUP BY order_id HAVING COUNT(*) > 1) AS s) AS split_paid_orders,
+    (SELECT COUNT(*) FROM Payments WHERE amount > 1000) AS payments_above_H,
+    (SELECT COUNT(*) FROM Orders WHERE MONTH(order_date) = 1) AS orders_in_month_M;
+
+SELECT * FROM (
+SELECT 'A1' AS anomaly, 'Payments' AS table_name, CAST(p.payment_id AS NVARCHAR(10)) AS row_id,
+       CONCAT('order_id ', p.order_id, ' does not exist') AS detail
+FROM Payments p WHERE NOT EXISTS (SELECT 1 FROM Orders o WHERE o.order_id = p.order_id)
+UNION ALL
+SELECT 'A2', 'Payments', CAST(p.payment_id AS NVARCHAR(10)),
+       CONCAT('order ', o.order_id, ' placed ', FORMAT(o.order_date, 'yyyy-MM-dd HH:mm'), ', paid ', FORMAT(p.paid_at, 'yyyy-MM-dd HH:mm'))
+FROM Payments p JOIN Orders o ON o.order_id = p.order_id WHERE p.paid_at < o.order_date
+UNION ALL
+SELECT 'A3', 'Shipments', CAST(s.shipment_id AS NVARCHAR(10)), CONCAT('order ', o.order_id, ' is cancelled')
+FROM Shipments s JOIN Orders o ON o.order_id = s.order_id WHERE o.status = 'cancelled'
+UNION ALL
+SELECT 'A4', 'Inventory', CONCAT(i.product_id, '/', i.warehouse_id), CONCAT('stock ', i.stock_qty, ' set by batch job')
+FROM Inventory i WHERE i.update_source = 'batch_job'
+UNION ALL
+SELECT 'A5', 'Returns', CAST(r.return_id AS NVARCHAR(10)), CONCAT('returned ', r.quantity, ', ordered ', oi.quantity)
+FROM Returns r JOIN Order_Items oi ON oi.order_id = r.order_id AND oi.product_id = r.product_id
+WHERE r.quantity > oi.quantity
+UNION ALL
+SELECT 'A6', 'Addresses', CAST(a.address_id AS NVARCHAR(10)), CONCAT('user ', a.user_id, ' has ', x.n, ' active addresses')
+FROM Addresses a
+JOIN (SELECT user_id, COUNT(*) AS n FROM Addresses WHERE is_active = 1 GROUP BY user_id HAVING COUNT(*) > 1) AS x
+  ON x.user_id = a.user_id
+WHERE a.is_active = 1
+) AS r
+ORDER BY anomaly, LEN(row_id), row_id;
+GO
+
+
+
+
+
+
+
+
+
+
+
+--06_step2_schema_check
+
+
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70618' AS run_by, SYSDATETIME() AS run_time;
+GO
+
+SELECT t.name AS table_name,
+       kc.name AS pk_name,
+       STRING_AGG(c.name, ', ') WITHIN GROUP (ORDER BY ic.key_ordinal) AS pk_columns
+FROM sys.tables t
+JOIN sys.key_constraints kc ON kc.parent_object_id = t.object_id AND kc.type = 'PK'
+JOIN sys.index_columns ic   ON ic.object_id = t.object_id AND ic.index_id = kc.unique_index_id
+JOIN sys.columns c          ON c.object_id = t.object_id AND c.column_id = ic.column_id
+GROUP BY t.name, kc.name
+ORDER BY t.name;
+
+SELECT fk.name AS fk_name,
+       OBJECT_NAME(fk.parent_object_id)     AS child_table,
+       OBJECT_NAME(fk.referenced_object_id) AS parent_table,
+       fk.delete_referential_action_desc    AS on_delete,
+       fk.is_disabled
+FROM sys.foreign_keys fk
+ORDER BY child_table, fk_name;
+GO
+
+
+
+
+
+
+
+--07_step3_normalization
+
+
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70618' AS run_by, SYSDATETIME() AS run_time;
+
+DROP TABLE IF EXISTS #OrderReport, #OrderLines_1NF, #OrderPayments_1NF, #Orders_2NF,
+                     #Users, #Orders, #Order_Items, #Order_Payments, #Currencies;
+
+CREATE TABLE #OrderReport (
+    order_id INT, order_date DATE, user_id INT, user_name NVARCHAR(50), user_email NVARCHAR(60),
+    user_city NVARCHAR(30), product_ids NVARCHAR(30), quantities NVARCHAR(30), unit_prices NVARCHAR(40),
+    warehouse_id INT, payment_methods NVARCHAR(40),
+    currency_code CHAR(3), currency_name NVARCHAR(30), rate_to_usd DECIMAL(12,6)
+);
+INSERT #OrderReport VALUES
+(1000, '2026-01-03', 212, N'Abdulmalik Shafique', N'abdulmalik.70212@omniretail.test', N'Lahore',     N'101, 104', N'2, 3', N'45.00, 25.00',   1, N'card',          'PKR', N'Pakistani Rupee', 0.003570),
+(1001, '2026-01-05', 618, N'Madaan Kumar',        N'madaan.70618@omniretail.test',     N'Faisalabad', N'103',      N'1',    N'1150.00',        1, N'card',          'USD', N'US Dollar',       1.000000),
+(1002, '2026-01-09', 279, N'Arsalan Ali',         N'arsalan.70279@omniretail.test',    N'Karachi',    N'106, 107', N'4, 5', N'12.00, 6.00',    2, N'wallet, card',  'PKR', N'Pakistani Rupee', 0.003570),
+(1003, '2026-01-12', 281, N'Muhammad Khan',       N'muhammad.70281@omniretail.test',   N'Islamabad',  N'102, 101', N'1, 1', N'420.00, 45.00',  1, N'bank_transfer', 'PKR', N'Pakistani Rupee', 0.003570),
+(1004, '2026-01-18', 212, N'Abdulmalik Shafique', N'abdulmalik.70212@omniretail.test', N'Lahore',     N'105',      N'2',    N'60.00',          1, NULL,             NULL,  NULL,               NULL),
+(1005, '2026-01-22', 618, N'Madaan Kumar',        N'madaan.70618@omniretail.test',     N'Faisalabad', N'110, 105', N'1, 1', N'75.00, 60.00',   1, N'card, wallet',  'PKR', N'Pakistani Rupee', 0.003570);
+SELECT * FROM #OrderReport;
+
+CREATE TABLE #OrderLines_1NF (
+    order_id INT NOT NULL, product_id INT NOT NULL, quantity INT, unit_price DECIMAL(10,2),
+    order_date DATE, user_id INT NOT NULL, user_name NVARCHAR(50), user_email NVARCHAR(60),
+    user_city NVARCHAR(30), warehouse_id INT,
+    PRIMARY KEY (order_id, product_id)
+);
+INSERT #OrderLines_1NF VALUES
+(1000, 101, 2,   45.00, '2026-01-03', 212, N'Abdulmalik Shafique', N'abdulmalik.70212@omniretail.test', N'Lahore',     1),
+(1000, 104, 3,   25.00, '2026-01-03', 212, N'Abdulmalik Shafique', N'abdulmalik.70212@omniretail.test', N'Lahore',     1),
+(1001, 103, 1, 1150.00, '2026-01-05', 618, N'Madaan Kumar',        N'madaan.70618@omniretail.test',     N'Faisalabad', 1),
+(1002, 106, 4,   12.00, '2026-01-09', 279, N'Arsalan Ali',         N'arsalan.70279@omniretail.test',    N'Karachi',    2),
+(1002, 107, 5,    6.00, '2026-01-09', 279, N'Arsalan Ali',         N'arsalan.70279@omniretail.test',    N'Karachi',    2),
+(1003, 102, 1,  420.00, '2026-01-12', 281, N'Muhammad Khan',       N'muhammad.70281@omniretail.test',   N'Islamabad',  1),
+(1003, 101, 1,   45.00, '2026-01-12', 281, N'Muhammad Khan',       N'muhammad.70281@omniretail.test',   N'Islamabad',  1),
+(1004, 105, 2,   60.00, '2026-01-18', 212, N'Abdulmalik Shafique', N'abdulmalik.70212@omniretail.test', N'Lahore',     1),
+(1005, 110, 1,   75.00, '2026-01-22', 618, N'Madaan Kumar',        N'madaan.70618@omniretail.test',     N'Faisalabad', 1),
+(1005, 105, 1,   60.00, '2026-01-22', 618, N'Madaan Kumar',        N'madaan.70618@omniretail.test',     N'Faisalabad', 1);
+
+CREATE TABLE #OrderPayments_1NF (
+    order_id INT NOT NULL, payment_method NVARCHAR(15) NOT NULL,
+    currency_code CHAR(3) NOT NULL, currency_name NVARCHAR(30), rate_to_usd DECIMAL(12,6),
+    PRIMARY KEY (order_id, payment_method)
+);
+INSERT #OrderPayments_1NF VALUES
+(1000, N'card',          'PKR', N'Pakistani Rupee', 0.003570),
+(1001, N'card',          'USD', N'US Dollar',       1.000000),
+(1002, N'wallet',        'PKR', N'Pakistani Rupee', 0.003570),
+(1002, N'card',          'PKR', N'Pakistani Rupee', 0.003570),
+(1003, N'bank_transfer', 'PKR', N'Pakistani Rupee', 0.003570),
+(1005, N'card',          'PKR', N'Pakistani Rupee', 0.003570),
+(1005, N'wallet',        'PKR', N'Pakistani Rupee', 0.003570);
+
+SELECT * FROM #OrderLines_1NF;
+SELECT * FROM #OrderPayments_1NF;
+
+SELECT DISTINCT order_id, order_date, user_id, user_name, user_email, user_city, warehouse_id
+INTO #Orders_2NF FROM #OrderLines_1NF;
+
+SELECT order_id, product_id, quantity, unit_price
+INTO #Order_Items FROM #OrderLines_1NF;
+
+SELECT * FROM #Orders_2NF;
+SELECT * FROM #Order_Items;
+
+SELECT DISTINCT user_id, user_name, user_email, user_city INTO #Users FROM #Orders_2NF;
+SELECT order_id, order_date, user_id, warehouse_id         INTO #Orders FROM #Orders_2NF;
+SELECT DISTINCT currency_code, currency_name, rate_to_usd  INTO #Currencies FROM #OrderPayments_1NF;
+SELECT order_id, payment_method, currency_code             INTO #Order_Payments FROM #OrderPayments_1NF;
+
+ALTER TABLE #Users          ADD PRIMARY KEY (user_id);
+ALTER TABLE #Orders         ADD PRIMARY KEY (order_id);
+ALTER TABLE #Order_Items    ADD PRIMARY KEY (order_id, product_id);
+ALTER TABLE #Order_Payments ADD PRIMARY KEY (order_id, payment_method);
+ALTER TABLE #Currencies     ADD PRIMARY KEY (currency_code);
+
+SELECT * FROM #Users;
+SELECT * FROM #Orders;
+SELECT * FROM #Order_Items;
+SELECT * FROM #Order_Payments;
+SELECT * FROM #Currencies;
+
+SELECT oi.order_id, oi.product_id, oi.quantity, oi.unit_price, o.order_date,
+       u.user_id, u.user_name, u.user_email, u.user_city, o.warehouse_id
+FROM #Order_Items oi
+JOIN #Orders o ON o.order_id = oi.order_id
+JOIN #Users  u ON u.user_id  = o.user_id
+EXCEPT SELECT * FROM #OrderLines_1NF;
+
+SELECT op.order_id, op.payment_method, c.currency_code, c.currency_name, c.rate_to_usd
+FROM #Order_Payments op JOIN #Currencies c ON c.currency_code = op.currency_code
+EXCEPT SELECT * FROM #OrderPayments_1NF;
+GO
+
+
+
+
+
+
+
+
+--08a_step6_read_c1
+
+
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70212' AS run_by, SYSDATETIME() AS run_time;
+
+SELECT payment_id, order_id, amount, currency_code, paid_at, method, status
+FROM Payments
+WHERE amount > 1000
+ORDER BY amount DESC;
+
+SELECT COUNT(*) AS C1 FROM Payments WHERE amount > 1000;
+
+
+
+
+
+
+
+
+--08b_step6_update_c2
+
+
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70212' AS run_by, SYSDATETIME() AS run_time;
+
+SELECT product_id, warehouse_id, stock_qty, last_updated, update_source
+FROM Inventory WHERE stock_qty < 5;
+
+DECLARE @C2 INT;
+UPDATE Inventory
+SET stock_qty     = stock_qty + 5,
+    last_updated  = SYSDATETIME(),
+    update_source = 'restock'
+WHERE stock_qty < 5;
+SET @C2 = @@ROWCOUNT;
+SELECT @C2 AS C2;
+
+SELECT product_id, warehouse_id, stock_qty, last_updated, update_source
+FROM Inventory WHERE update_source = 'restock';
+
+
+
+
+
+
+
+
+
+
+--08c_step6_delete_c3
+
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70212' AS run_by, SYSDATETIME() AS run_time;
+
+SELECT address_id, user_id, city, label, is_active
+FROM Addresses WHERE is_active = 0 AND user_id % 2 = 0;
+
+DECLARE @C3 INT;
+DELETE FROM Addresses
+WHERE is_active = 0 AND user_id % 2 = 0;
+SET @C3 = @@ROWCOUNT;
+SELECT @C3 AS C3;
+
+SELECT address_id, user_id, city, label, is_active
+FROM Addresses WHERE is_active = 0;
+
+
+
+
+
+
+
+--09_individual_read_key2
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70212' AS run_by, SYSDATETIME() AS run_time;
+
+SELECT order_id, order_date, status
+FROM Orders
+WHERE order_id % 10 = 2
+ORDER BY order_id;
+
+
+
+
+
+--09_individual_read_key3
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70618' AS run_by, SYSDATETIME() AS run_time;
+
+SELECT order_id, order_date, status
+FROM Orders
+WHERE order_id % 10 = 3
+ORDER BY order_id;
+
+
+
+
+
+
+--09_individual_read_key5
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70279' AS run_by, SYSDATETIME() AS run_time;
+
+SELECT order_id, order_date, status
+FROM Orders
+WHERE order_id % 10 = 5
+ORDER BY order_id;
+
+
+
+
+
+--09_individual_read_key8
+USE omniretail_g03;
+GO
+SELECT DB_NAME() AS db_name, '70281' AS run_by, SYSDATETIME() AS run_time;
+
+SELECT order_id, order_date, status
+FROM Orders
+WHERE order_id % 10 = 8
+ORDER BY order_id;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+--OPTIONAL DO ONLY WHEN SEEING DATABASE DIAGRAM AND IF IT ASKS PERMISSION THEN USE FOLLOWING 
+
+
+
+
+USE omniretail_g03;
+SELECT name FROM sysdiagrams;
+
+
+-- Stale logins
+SELECT name, type_desc FROM sys.server_principals
+WHERE name LIKE 'DESKTOP-FA8LUPC%';
+
+-- Databases with a stale owner
+SELECT name, SUSER_SNAME(owner_sid) AS owner FROM sys.databases;
+
+
+
+
+
+ALTER AUTHORIZATION ON DATABASE::[omniretail_g03] TO [sa];
+
+
+
+
+
+
+
+
+CREATE LOGIN [ARSALAN-ALI\arsalan ali] FROM WINDOWS;
+ALTER SERVER ROLE sysadmin ADD MEMBER [ARSALAN-ALI\arsalan ali];
+
+
+
+SELECT p.name, p.type_desc, p.is_disabled,
+       IS_SRVROLEMEMBER('sysadmin', p.name) AS is_sysadmin
+FROM sys.server_principals p
+WHERE p.name LIKE '%arsalan%' OR p.name LIKE 'DESKTOP-FA8LUPC%';
+
+
+ALTER LOGIN [DESKTOP-FA8LUPC\ARSALAN ALI] WITH NAME = [ARSALAN-ALI\arsalan ali];
+
+
+ALTER SERVER ROLE sysadmin ADD MEMBER [ARSALAN-ALI\arsalan ali];
+
+
+SELECT name, IS_SRVROLEMEMBER('sysadmin', name) AS is_sysadmin
+FROM sys.server_principals WHERE name LIKE '%arsalan%';
+
+
+
+USE [omniretail_g03];
+SELECT name FROM sys.database_principals WHERE name LIKE 'DESKTOP-FA8LUPC%';
+
+ALTER USER [DESKTOP-FA8LUPC\ARSALAN ALI] WITH NAME = [ARSALAN-ALI\arsalan ali];
+
+
+
+SELECT name, SUSER_SNAME(owner_sid) AS owner FROM sys.databases;
+
+ALTER AUTHORIZATION ON DATABASE::[omniretail_g03] TO [sa];
